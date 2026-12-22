@@ -54,6 +54,12 @@ export async function scanRepositories(p: Platform, candidates: Candidate[], che
     else if (options.phase === 'finish' && saved.failed.has(key(item))) failed.add(key(item));
     else groups.get(repo)!.push(item);
   }
+  async function save() {
+    await p.fs.writeText(checkpoint + '.tmp', JSON.stringify({ version: 1, skills: [...done.values()], failed: [...failed] }));
+    await p.fs.rename(checkpoint + '.tmp', checkpoint);
+  }
+  // A restored failure belongs to the previous run, even when prepare has no work.
+  if (options.phase === 'prepare' && saved.failed.size) await save();
   const batches = [...groups.values()];
   const limit = options.phase === 'prepare' ? Math.ceil(batches.length / 2) : batches.length;
   const start = Date.now();
@@ -73,8 +79,7 @@ export async function scanRepositories(p: Platform, candidates: Candidate[], che
       console.warn(`Skipping checkout ${pending[0].repoUrl}:`, error instanceof Error ? error.message : String(error));
     }
     for (const item of pending) if (!done.has(key(item))) failed.add(key(item));
-    await p.fs.writeText(checkpoint + '.tmp', JSON.stringify({ version: 1, skills: [...done.values()], failed: [...failed] }));
-    await p.fs.rename(checkpoint + '.tmp', checkpoint);
+    await save();
     console.log(`[checkpoint] skills=${done.size}/${items.length} failed=${failed.size} elapsed=${Math.round((Date.now() - start) / 1000)}s`);
   }
   return items.flatMap(item => done.get(key(item)) ?? []);

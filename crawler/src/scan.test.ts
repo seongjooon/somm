@@ -57,6 +57,18 @@ test('one checkout per revision, isolated skill failures, cleanup and checkpoint
     const finished = await scanRepositories(p, plan, checkpoint, { ...options, phase: 'finish' });
     expect(finished.map(s => s.ref)).toEqual([commit, commit, next, next]);
     expect(clones()).toHaveLength(5);
+
+    // The first half is entirely cached. A failed second-half checkout must be retried next run.
+    const retryPlan = plan.filter(c => c.path !== 'bad');
+    const saved = JSON.parse(await p.fs.readText(checkpoint));
+    saved.skills = saved.skills.filter((s: { ref: string }) => s.ref === commit);
+    saved.failed = good.map(c => JSON.stringify([c.source, repo, next, c.path]));
+    await p.fs.writeText(checkpoint, JSON.stringify(saved));
+    await scanRepositories(p, retryPlan, checkpoint, { ...options, phase: 'prepare' });
+    expect(clones()).toHaveLength(5);
+    const recovered = await scanRepositories(p, retryPlan, checkpoint, { ...options, phase: 'finish' });
+    expect(recovered).toHaveLength(4);
+    expect(clones()).toHaveLength(6);
   } finally {
     if (old === undefined) delete process.env.SOMM_DATA_DIR; else process.env.SOMM_DATA_DIR = old;
     await rm(root, { recursive: true, force: true });
