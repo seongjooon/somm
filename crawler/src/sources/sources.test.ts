@@ -76,3 +76,58 @@ it('client waits between requests and retries once on 429', async () => {
   expect(await pending).toEqual({ ok: true });
   expect(fetchImpl).toHaveBeenCalledTimes(3);
 });
+
+it('keeps successful pages and other topics when search is rate limited', async () => {
+  const base = fake(['SKILL.md'], []);
+  const gh: GitHubClient = { async getJson<T>(path: string): Promise<T> {
+    if (path.startsWith('/search/code') || path.endsWith('page=2')) throw new Error('GitHub API 429');
+    if (path.includes('topic:agent-skills+')) return { items: Array(100).fill(repos[0]) } as T;
+    if (path.includes('topic:codex-skills+')) return { items: [{ ...repos[0], name: 'other' }] } as T;
+    return base.getJson<T>(path);
+  } };
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const result = await communityCandidates(gh, '2026-11-25');
+    expect(result.map(x => x.repo)).toEqual(['good', 'other']);
+    expect(warn).toHaveBeenCalledTimes(2);
+  } finally { warn.mockRestore(); }
+});
+
+it('paces code search separately from repository requests', async () => {
+  vi.useFakeTimers();
+  const fetchImpl = vi.fn(async () => Response.json({}));
+  const gh = createGitHubClient(undefined, { fetchImpl });
+  await gh.getJson('/search/code?q=a');
+  const repo = gh.getJson('/repos/test/good');
+  const code = gh.getJson('/search/code?q=b');
+  await vi.advanceTimersByTimeAsync(5999);
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1001);
+  await Promise.all([repo, code]);
+  expect(fetchImpl).toHaveBeenCalledTimes(3);
+});
+
+it('waits a minute when a 429 has no usable retry headers', async () => {
+  vi.useFakeTimers();
+  const fetchImpl = vi.fn().mockResolvedValueOnce(new Response('', { status: 429 }))
+    .mockResolvedValueOnce(Response.json({ ok: true }));
+  const pending = createGitHubClient(undefined, { fetchImpl }).getJson('/search/code?q=a');
+  await vi.advanceTimersByTimeAsync(59999);
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await pending).toEqual({ ok: true });
+});
+
+it('respects exhausted quota resets and stops after one retry', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-22T00:00:00Z'));
+  const headers = { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(Date.now() / 1000 + 90) };
+  const fetchImpl = vi.fn(async () => new Response('', { status: 429, headers }));
+  const gh = createGitHubClient(undefined, { fetchImpl });
+  const failed = expect(gh.getJson('/search/code?q=a')).rejects.toThrow('GitHub API 429');
+  await vi.advanceTimersByTimeAsync(90000);
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  await failed;
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+});

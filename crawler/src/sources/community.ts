@@ -13,7 +13,13 @@ export async function communityCandidates(gh: GitHubClient, today: string, maxRe
   async function search<T>(query: string): Promise<T[]> {
     const items: T[] = [];
     for (let page = 1; page <= 10; page++) {
-      const response = await gh.getJson<{ items: T[]; incomplete_results?: boolean }>(`${query}&per_page=100&page=${page}`);
+      let response: { items: T[]; incomplete_results?: boolean };
+      try {
+        response = await gh.getJson<typeof response>(`${query}&per_page=100&page=${page}`);
+      } catch (error) {
+        console.warn(`Partial GitHub search: ${query} page ${page}: ${error instanceof Error ? error.message : String(error)}`);
+        break;
+      }
       if (response.incomplete_results) console.warn(`Incomplete GitHub search: ${query}`);
       items.push(...response.items);
       if (response.items.length < 100) break;
