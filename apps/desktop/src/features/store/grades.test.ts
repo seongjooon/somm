@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { cachedGrades } from './grades';
+import { cachedGrades, effectiveGrade } from './grades';
 
 test('reads valid grades and ignores malformed reports and unknown grades', () => {
   expect(cachedGrades([
@@ -11,3 +11,9 @@ test('reads valid grades and ignores malformed reports and unknown grades', () =
   ])).toEqual({ one: 'A', two: 'F' });
 });
 test('returns no grades for empty rows', () => expect(cachedGrades([])).toEqual({}));
+
+test('prefers local scan results over catalog grades and preserves unknown grades', () => {
+  expect(effectiveGrade({ grade: 'A' }, 'F')).toBe('F');
+  expect(effectiveGrade({ grade: 'B' }, undefined)).toBe('B');
+  expect(effectiveGrade({}, undefined)).toBeUndefined();
+});

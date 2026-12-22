@@ -1,4 +1,5 @@
-import { createAgents, createLiteSandbox, createSampleSource, fetchSkillFiles, proposeTasks, runAB, type AgentEvent, type Platform, type RunOptions, type SkillFile, type SkillMeta } from '@somm/core';
+import { catalogSkill } from '../../platform/catalog';
+import { createAgents, createLiteSandbox, fetchSkillFiles, proposeTasks, runAB, type AgentEvent, type Platform, type RunOptions, type SkillFile, type SkillMeta } from '@somm/core';
 import { createTauriPlatform } from '../../platform';
 import { getApiKey } from './session';
 import { checkRunAllowed } from './guards';
@@ -8,8 +9,7 @@ import { tokenHistory } from './history';
 export interface Skill { meta: SkillMeta; files: SkillFile[] }
 export interface Request { skill: Skill; project: string; options: RunOptions; model?: string; task: string; signal: AbortSignal }
 export async function loadSkill(id: string, p: Platform): Promise<Skill> {
-  const rows = await p.db.select<{ json: string }>('SELECT json FROM skills_cache WHERE id = ?', [id]);
-  const meta = rows[0] ? JSON.parse(rows[0].json) as SkillMeta : (await createSampleSource().fetchIndex()).find(s => s.id === id);
+  const meta = await catalogSkill(p, id);
   if (!meta) throw new Error('Skill not found');
   return { meta, files: await fetchSkillFiles(meta, p) };
 }

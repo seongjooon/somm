@@ -1,4 +1,5 @@
-import { createAgents, createSampleSource, fetchSkillFiles, hashFiles, installGate, readInstallMarker, readLocalSkill, restoreBackup, scanSkill, type AgentId, type Conflict, type DetectResult, type InstalledSkill, type Platform, type Scope, type SkillFile, type SkillMeta } from '@somm/core';
+import { catalogSkill } from '../../platform/catalog';
+import { createAgents, fetchSkillFiles, hashFiles, installGate, readInstallMarker, readLocalSkill, restoreBackup, scanSkill, type AgentId, type Conflict, type DetectResult, type InstalledSkill, type Platform, type Scope, type SkillFile, type SkillMeta } from '@somm/core';
 import { createTauriPlatform, startDesktop } from '../../platform';
 import { updateAvailable } from './helpers';
 import { inspectConflicts } from './conflicts';
@@ -28,11 +29,6 @@ export async function createService(): Promise<Service> {
 
 export function realService(p: Platform): Service {
   const agents = createAgents(p);
-  async function metadata(id: string) {
-    const rows = await p.db.select<{ json: string }>('SELECT json FROM skills_cache WHERE id = ?', [id]);
-    if (rows[0]) { try { return JSON.parse(rows[0].json) as SkillMeta; } catch { /* Fall back to the bundled catalog. */ } }
-    return (await createSampleSource().fetchIndex()).find(item => item.id === id);
-  }
   return {
     async detect() { const [claude, codex] = await Promise.all([agents.claude.detect(), agents.codex.detect()]); return { claude, codex }; },
     async list(project) { return (await Promise.all([agents.claude.listInstalled(project), agents.codex.listInstalled(project)])).flat(); },
@@ -42,7 +38,7 @@ export function realService(p: Platform): Service {
     async update(item) {
       const marker = await readInstallMarker(p, item);
       if (!marker?.source) return null;
-      const meta = await metadata(marker.source);
+      const meta = await catalogSkill(p, marker.source);
       if (!meta) return null;
       const hash = await hashFiles(await fetchSkillFiles(meta, p, { refresh: true }));
       return updateAvailable({ markerHash: marker.hash }, hash);
@@ -51,7 +47,7 @@ export function realService(p: Platform): Service {
     async uninstall(item) { await agents[item.agent].uninstall(item); },
     async restore(id, overwrite) { await restoreBackup(p, id, { overwrite }); },
     async prepare(id) {
-      const meta = await metadata(id);
+      const meta = await catalogSkill(p, id);
       if (!meta) throw new Error('Skill not found');
       const files = await fetchSkillFiles(meta, p);
       const report = scanSkill(files, { name: meta.name });

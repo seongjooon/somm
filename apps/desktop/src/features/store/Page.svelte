@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { refreshCatalog } from '../../platform/catalog';
   import { onMount } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import { createTauriPlatform } from '../../platform';
-  import { cachedGrades, previewGrades } from './grades';
+  import { cachedGrades, effectiveGrade, previewGrades } from './grades';
   import GradeBadge from '../../ui/GradeBadge.svelte';
   import { availableViews, createSampleSource, dedupe, filterSkills, rank, searchSkills, type Filters, type Grade, type SkillMeta, type View } from '@somm/core';
   import { navigate } from '../../lib/route';
@@ -12,6 +13,7 @@
   import Spinner from '../../ui/Spinner.svelte';
   import Tabs from '../../ui/Tabs.svelte';
 
+  let sample = $state(false);
   let items: SkillMeta[] = $state([]);
   let grades: Record<string, Grade> = $state({});
   let loading = $state(true), error = $state(false), query = $state('');
@@ -26,11 +28,21 @@
   async function load() {
     loading = true; error = false;
     try {
-      items = dedupe(await createSampleSource().fetchIndex());
-      if (import.meta.env.DEV && !isTauri()) grades = { ...previewGrades };
-      else {
+      if (import.meta.env.DEV && !isTauri()) {
+        items = dedupe(await createSampleSource().fetchIndex());
+        grades = { ...previewGrades };
+      } else {
         const platform = await createTauriPlatform();
-        grades = cachedGrades(await platform.db.select<{ skill_id: string; report_json: string }>('SELECT skill_id, report_json FROM scan_cache'));
+        const catalog = await refreshCatalog(platform);
+        items = dedupe(catalog.skills);
+        sample = catalog.origin === 'sample';
+        const cached = cachedGrades(await platform.db.select<{ skill_id: string; report_json: string }>('SELECT skill_id, report_json FROM scan_cache'));
+        const resolved: Record<string, Grade> = {};
+        for (const item of items) {
+          const grade = effectiveGrade(item, cached[item.id]);
+          if (grade) resolved[item.id] = grade;
+        }
+        grades = resolved;
       }
     } catch { error = true; }
     finally { loading = false; }
@@ -47,6 +59,7 @@
   {#if loading}<Spinner label={$translate('store.loading')} /> <span>{$translate('store.loading')}</span>
   {:else if error}<p role="alert">{$translate('store.error')}</p><button type="button" onclick={load}>{$translate('store.retry')}</button>
   {:else}
+    {#if sample}<p role="status">{$translate('store.sampleNotice')}</p>{/if}
     <Tabs items={tabs} bind:selected={view} label={$translate('store.views')} />
     <div class="filters">
       <label>{$translate('store.category')}<select bind:value={category}><option value="">{$translate('store.all')}</option>{#each values(items.map(i => i.category)) as v}<option value={v}>{v}</option>{/each}</select></label>

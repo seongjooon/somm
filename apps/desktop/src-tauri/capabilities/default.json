@@ -5,6 +5,10 @@
   ],
   "permissions": [
     "core:default",
+    {
+      "identifier": "http:default",
+      "allow": [{ "url": "https://seongjooon.github.io/somm-index/index.json" }]
+    },
     "allow-sandbox-canaries-create",
     "allow-sandbox-canaries-remove",
     "allow-resolve-bins",

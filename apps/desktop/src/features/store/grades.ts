@@ -11,3 +11,7 @@ export function cachedGrades(rows: { skill_id: string; report_json: string }[]):
   }
   return grades;
 }
+
+export function effectiveGrade(meta: { grade?: Grade }, cached: Grade | undefined) {
+  return cached ?? meta.grade;
+}
