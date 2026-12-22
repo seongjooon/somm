@@ -260,3 +260,15 @@ pub fn copy_demo(app: tauri::AppHandle) -> Result<String, String> {
     app.state::<DemoDirs>().0.lock().map_err(|e| e.to_string())?.push(dest.clone());
     Ok(dest.to_string_lossy().into_owned())
 }
+
+#[test]
+fn http_only_allows_catalog() {
+    let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+    let http: Vec<_> = capability["permissions"].as_array().unwrap().iter()
+        .filter(|p| p.as_str().or_else(|| p["identifier"].as_str()).is_some_and(|id| id.starts_with("http:")))
+        .collect();
+    assert_eq!(http, vec![&serde_json::json!({
+        "identifier": "http:default",
+        "allow": [{"url": "https://seongjooon.github.io/somm-index/index.json"}]
+    })]);
+}
