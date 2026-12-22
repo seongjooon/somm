@@ -8,8 +8,12 @@ Use Subscription with an already logged-in local CLI, or Isolated with `ANTHROPI
 
 Lite is not an OS sandbox: project test scripts can launch arbitrary host subprocesses, and monitoring can miss unlogged accesses. Scripts, hooks and MCP in skills are limited to static checks. Submodules and LFS may be missing. Non-default `CODEX_HOME` access in desktop is unsupported; symlink installs cannot be restored from backup.
 
+Run `somm search` without a query to list all skills. Search, scan, install and test use the [live catalog](https://seongjooon.github.io/somm-index/index.json) for catalog IDs. Set `SOMM_INDEX_URL` to use a trusted alternative index. Successful loads update the shared SQLite cache. If the request fails, somm tries the cache and then the bundled samples.
+
+Human output starts with `Using sample data (live catalog unavailable).` when using samples. JSON output includes `catalogOrigin` (`remote`, `cache`, or `sample`). Absolute paths and paths starting with `./` or `../` skip the catalog. Other arguments are matched against catalog IDs before local paths. The field is `null` when no catalog was used.
+
 ```sh
-somm search <query> [--agent claude|codex] [--json]
+somm search [query] [--agent claude|codex] [--json]
 somm scan <skill-id|path> [--json]
 somm list [--agent claude|codex] [--project <dir>] [--json]
 somm test <skill-id|path> --project <dir> --agent claude|codex [--runs quick|thorough] [--auth subscription|isolated] [--task <text>] [--budget <usd>] [--model <name>] [--yes] [--refresh] [--json]

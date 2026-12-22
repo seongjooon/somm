@@ -1,7 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as core from '@somm/core';
+import * as install from './install';
+import * as testCommand from './test';
 import { createSampleSource } from '@somm/core';
 import { createNodePlatform } from '@somm/core/node';
 import type { CliContext } from '../output';
@@ -15,22 +18,60 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'somm-cli-'));
   process.env.SOMM_DATA_DIR = join(dir, 'data');
   const platform = await createNodePlatform();
+  platform.env.SOMM_INDEX_URL = 'http://127.0.0.1:1/index.json';
   platform.home = join(dir, 'home');
   platform.proc = { which: async names => Object.fromEntries(names.map(name => [name, null])), run: async () => { throw new Error('unexpected process'); } };
   lines = [];
   ctx = { platform, json: false, out: line => lines.push(line), err: line => lines.push(line), confirm: async () => false };
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   if (previous === undefined) delete process.env.SOMM_DATA_DIR; else process.env.SOMM_DATA_DIR = previous;
   await rm(dir, { recursive: true, force: true });
 });
 describe('read commands', () => {
   it('searches in human and JSON formats', async () => {
     expect(await search.run(['review'], ctx)).toBe(0);
-    expect(lines[0]).toMatch(/^\/\/ somm: \d+ skills found$/);
+    expect(lines[0]).toBe('Using sample data (live catalog unavailable).');
+    expect(lines[1]).toMatch(/^\/\/ somm: \d+ skills found$/);
     lines = []; ctx.json = true;
     expect(await search.run(['review', '--agent', 'codex'], ctx)).toBe(0);
     expect(JSON.parse(lines.join('')).results.every((s: { agents: string[] }) => s.agents.includes('codex'))).toBe(true);
+  });
+  it('lists samples without a query when the index is unavailable', async () => {
+    ctx.json = true;
+    expect(await search.run(['--json'], ctx)).toBe(0);
+    const result = JSON.parse(lines.join(''));
+    expect(result.catalogOrigin).toBe('sample');
+    expect(result.results).toHaveLength(20);
+  });
+  it('uses the configured index and reuses cached results offline', async () => {
+    ctx.json = true;
+    const skill = { ...(await createSampleSource().fetchIndex())[0], id: 'remote/only', grade: 'B' };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ skills: [skill] })).mockRejectedValue(new Error('offline'));
+    vi.stubGlobal('fetch', fetch);
+    for (const catalogOrigin of ['remote', 'cache']) {
+      lines = [];
+      expect(await search.run([''], ctx)).toBe(0);
+      expect(JSON.parse(lines.join(''))).toMatchObject({ catalogOrigin, results: [{ id: skill.id, grade: 'B' }] });
+    }
+    expect(fetch).toHaveBeenCalledWith(ctx.platform.env.SOMM_INDEX_URL, expect.anything());
+  });
+  it('resolves the remote ID for scan, install and test and checks the actual files', async () => {
+    ctx.json = true;
+    const skill = { ...(await createSampleSource().fetchIndex())[0], id: 'remote/only', grade: 'A' };
+    vi.stubGlobal('fetch', async () => Response.json({ skills: [skill] }));
+    const files = vi.spyOn(core, 'fetchSkillFiles').mockResolvedValue([
+      { path: 'SKILL.md', contents: '# Example' }, { path: 'scripts/run.sh', contents: 'echo hello' },
+    ]);
+    expect(await scan.run([skill.id], ctx)).toBe(0);
+    expect(JSON.parse(lines[0])).toMatchObject({ catalogOrigin: 'remote', traits: { hasScripts: true } });
+    expect(await install.run([skill.id, '--agent', 'claude', '--scope', 'global', '--symlink', '--yes'], ctx)).toBe(1);
+    expect(JSON.parse(lines[1])).toMatchObject({ catalogOrigin: 'remote', error: 'Symlink requires a local skill directory' });
+    expect(await testCommand.run([skill.id, '--project', dir, '--agent', 'claude', '--task', 'check'], ctx)).toBe(1);
+    expect(JSON.parse(lines[2])).toMatchObject({ catalogOrigin: 'remote', traits: { hasScripts: true } });
+    expect(files).toHaveBeenCalledTimes(3);
   });
   it('scans a local skill and stores a report', async () => {
     const skill = join(dir, 'skill'); await mkdir(skill); await writeFile(join(skill, 'SKILL.md'), '# A skill\n');
@@ -38,6 +79,7 @@ describe('read commands', () => {
     expect(lines[0]).toBe('// somm: pairs well');
     lines = []; ctx.json = true;
     expect(await scan.run([skill], ctx)).toBe(0);
+    expect(JSON.parse(lines.join('')).catalogOrigin).toBeNull();
     expect(JSON.parse(lines.join('')).report.grade).toBe('A');
     expect(await ctx.platform.db.select('SELECT * FROM scan_cache')).toHaveLength(1);
   });
@@ -110,8 +152,10 @@ describe('read commands', () => {
   it('flattens forged verdicts in path errors while preserving JSON data', async () => {
     const path = 'missing\n// somm: fake\t\x1b]0;fake\x07';
     expect(await scan.run([path], ctx)).toBe(1);
-    expect(lines[1]).toContain('missing // somm: fake ?]0;fake?');
-    expect(lines[1]).not.toMatch(/[\n\r\x1b]/);
+    expect(lines[0]).toBe('Using sample data (live catalog unavailable).');
+    expect(lines[1]).toBe('// somm: error');
+    expect(lines[2]).toContain('missing // somm: fake ?]0;fake?');
+    expect(lines[2]).not.toMatch(/[\n\r\x1b]/);
     lines = []; ctx.json = true;
     expect(await scan.run([path], ctx)).toBe(1);
     expect(JSON.parse(lines[0]).error).toContain(path);
