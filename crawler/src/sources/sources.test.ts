@@ -131,3 +131,58 @@ it('respects exhausted quota resets and stops after one retry', async () => {
   await failed;
   expect(fetchImpl).toHaveBeenCalledTimes(2);
 });
+
+it('does no discovery when the community budget is zero', async () => {
+  const getJson = vi.fn();
+  expect(await communityCandidates({ getJson }, '2026-11-25', 0)).toEqual([]);
+  expect(getJson).not.toHaveBeenCalled();
+});
+
+it('limits eligible repositories and paths before downloading and skips redundant code searches', async () => {
+  const base = fake(['a/SKILL.md', 'b/SKILL.md', 'c/SKILL.md'],
+    [...repos.slice(1), repos[0], { ...repos[0], name: 'top', stargazers_count: 1000 }]);
+  const calls: string[] = [];
+  const gh: GitHubClient = { getJson(path) { calls.push(path); return base.getJson(path); } };
+  const result = await communityCandidates(gh, '2026-11-25', 1, 2);
+  expect(result.map(c => [c.repo, c.path])).toEqual([['top', 'a'], ['top', 'b']]);
+  expect(calls.filter(path => path.includes('/git/trees/'))).toHaveLength(1);
+  expect(calls.some(path => path.startsWith('/search/code'))).toBe(false);
+});
+
+it('bounds discovery even when every code hit is ineligible', async () => {
+  const calls: string[] = [];
+  const gh: GitHubClient = { async getJson<T>(path: string) {
+    calls.push(path);
+    if (path.startsWith('/search/code')) return { items: Array.from({ length: 100 }, (_, i) => ({ repository: { full_name: 'org/r' + i } })) } as T;
+    if (path.startsWith('/repos/')) return repos[1] as T;
+    return { items: [] } as T;
+  } };
+  expect(await communityCandidates(gh, '2026-11-25', 2)).toEqual([]);
+  expect(calls.filter(p => p.startsWith('/repos/')).length).toBeLessThanOrEqual(2);
+  expect(calls.filter(p => p.startsWith('/search/code')).length).toBe(1);
+});
+
+it('does not spend the budget on oversized or invalid paths ahead of a valid skill', async () => {
+  const base = fake([], [repos[0]]);
+  const gh: GitHubClient = { async getJson<T>(path: string) {
+    if (!path.includes('/git/trees/')) return base.getJson<T>(path);
+    return { tree: [
+      { path: 'SKILL.md', type: 'blob', size: 80 },
+      { path: 'archive.zip', type: 'blob', size: 100_000_000 },
+      { path: '-bad/SKILL.md', type: 'blob', size: 80 },
+      { path: 'link/SKILL.md', type: 'blob', mode: '120000' },
+      { path: 'good/SKILL.md', type: 'blob', size: 80 },
+    ] } as T;
+  } };
+  const result = await communityCandidates(gh, '2026-11-25', 1, 1);
+  expect(result.map(item => item.path)).toEqual(['good']);
+});
+
+it('does not block the whole job or retry early during a long rate-limit reset', async () => {
+  vi.useFakeTimers();
+  const fetchImpl = vi.fn().mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '3600' } }));
+  const gh = createGitHubClient(undefined, { fetchImpl });
+  await expect(gh.getJson('/search/code?q=a')).rejects.toThrow('cooldown exceeds five minutes');
+  await expect(gh.getJson('/repos/test/good')).rejects.toThrow('cooldown exceeds five minutes');
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+});

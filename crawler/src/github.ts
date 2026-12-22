@@ -13,11 +13,12 @@ export function createGitHubClient(token: string | undefined, options: { minInte
     try {
       const codeSearch = path.startsWith('/search/code?');
       const start = codeSearch ? Math.max(next, nextCodeSearch) : next;
+      if (start - Date.now() > 5 * 60_000) throw new Error('GitHub cooldown exceeds five minutes');
       if (start > Date.now()) await wait(start - Date.now());
       // GitHub allows 10 code searches per minute. Leave a margin at the window boundary.
       if (codeSearch) nextCodeSearch = Date.now() + 6500;
       next = Date.now() + minIntervalMs;
-      const response = await fetchImpl(`https://api.github.com${path}`, { headers: { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
+      const response = await fetchImpl(`https://api.github.com${path}`, { signal: AbortSignal.timeout(30_000), headers: { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
       if (response.status === 403 || response.status === 429) {
         const retry = response.headers.get('retry-after');
         const remaining = response.headers.get('x-ratelimit-remaining');

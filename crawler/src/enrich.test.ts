@@ -3,8 +3,8 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { createNodePlatform } from '@somm/core/node';
-import type { SkillMeta } from '@somm/core';
-import { skillId, collapseCopies, enrich, officialIds } from './enrich';
+import { fetchSkillFiles, type SkillMeta } from '@somm/core';
+import { skillId, collapseCopies, enrich, metadata, officialIds } from './enrich';
 import type { Candidate } from './types';
 const candidate: Candidate = { source: 'claude-official', owner: 'anthropics', repo: 'skills', path: 'skills/xlsx', commit: 'a'.repeat(40), stars: 1, pushedAt: '2026-01-01' };
 test('skillId keeps sample ids for official skills', () => {
@@ -27,7 +27,8 @@ test('enrich pins ref and omits commands', async () => {
     git('init'); git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture');
     const sha = git('rev-parse', 'HEAD'); process.env.SOMM_DATA_DIR = `${root}/data`;
     const p = await createNodePlatform();
-    const result = await enrich(p, { ...candidate, commit: sha }, { repoUrl: repo, allowLocal: true });
+    const meta = metadata({ ...candidate, commit: sha }, repo);
+    const result = await enrich(meta, await fetchSkillFiles(meta, p, { allowLocal: true }));
     expect(result.ref).toBe(sha); expect(result.name).toBe('Fixture'); expect(result.description).toBe('Test skill');
     expect(result.grade).toBeDefined(); expect(result.traits).not.toHaveProperty('commands');
   } finally { if (old === undefined) delete process.env.SOMM_DATA_DIR; else process.env.SOMM_DATA_DIR = old; await rm(root, { recursive: true, force: true }); }
