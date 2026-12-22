@@ -50,9 +50,11 @@ async function main() {
     const gh = createGitHubClient(process.env.GITHUB_TOKEN);
     const official = await officialCandidates(gh);
     console.log(`[discover] official=${official.length}`);
-    const community = await communityCandidates(gh, today, maxRepos, maxSkills);
+    let community: Candidate[] = [];
+    try { community = await communityCandidates(gh, today, maxRepos, maxSkills); }
+    catch (error) { console.warn('Community discovery failed:', error); }
     console.log(`[discover] community=${community.length}`);
-    if (maxRepos && maxSkills && !community.length) throw new Error('Community discovery returned no skills');
+    if (maxRepos && maxSkills && !community.length) console.warn('No community candidates, applying carry-forward rules');
     candidates = [...official, ...community];
   }
   const fresh = await scanRepositories(platform, candidates, checkpoint, { phase });
@@ -61,7 +63,7 @@ async function main() {
     return;
   }
   const sourcesFailed = ['claude-official', 'codex-official'].filter(source => !fresh.some(s => s.source === source));
-  if (candidates.some(c => c.source === 'github') && !fresh.some(s => s.source === 'github')) sourcesFailed.push('github');
+  if (candidates.some(c => c.source === 'github') && !fresh.some(s => s.source === 'github')) console.warn('All community scans failed, applying carry-forward rules');
   const [indexText, failuresText] = await Promise.all([previousFile(DEFAULT_INDEX_URL), previousFile(new URL('failures.json', DEFAULT_INDEX_URL).href)]);
   const previous = indexText ? parseIndex(indexText) : [];
   const failureDays = failuresText ? JSON.parse(failuresText) as Record<string, number> : {};
@@ -74,4 +76,4 @@ async function main() {
   await Promise.all([fs.writeText(join(out, 'index.json'), json), fs.writeText(join(out, 'failures.json'), JSON.stringify(result.failureDays, null, 2)), fs.writeText(join(out, 'snapshots', `${today}.json`), json)]);
   console.log(`[merge] fresh=${fresh.length} total=${result.skills.length}. Prepared ${result.skills.filter(s => s.source !== 'github').length} official and ${result.skills.filter(s => s.source === 'github').length} community skills`);
 }
-main().catch(error => { console.error(error); process.exitCode = 1; });
+await main().catch(error => { console.error(error); process.exitCode = 1; });
