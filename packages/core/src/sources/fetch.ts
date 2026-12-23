@@ -4,7 +4,7 @@ import type { Platform } from '../platform';
 import type { SkillMeta, SkillFile } from '../types';
 
 const join = (...parts: string[]) => parts.join('/').replace(/\/+/g, '/').replace(/\/$/, '') || '/';
-const FILE_LIMIT = 1024 * 1024, TOTAL_LIMIT = 10 * FILE_LIMIT;
+export const FILE_LIMIT = 1024 * 1024, TOTAL_LIMIT = 10 * FILE_LIMIT;
 async function readTree(dir: string, p: Platform, prefix = '', total = { bytes: 0 }): Promise<SkillFile[]> {
   const files: SkillFile[] = [];
   for (const entry of (await p.fs.readDir(join(dir, prefix))).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
@@ -37,11 +37,12 @@ export async function readLocalSkill(dir: string, p: Platform): Promise<{ name: 
   const name: unknown = frontmatter ? parse(frontmatter[1])?.name : undefined;
   return { name: typeof name === 'string' && name.trim() ? name.trim() : dir.replace(/\/+$/, '').split('/').pop()!, files };
 }
+export function validSkillPath(path: string): boolean {
+  return path === '.' || (!!path && !path.startsWith('/') && !/[\\\0\r\n]/.test(path)
+    && !path.split('/').some(s => !s || s === '.' || s === '..' || s === '.git' || s.startsWith('-')));
+}
 export function validate(meta: SkillMeta, allowLocal = false) {
-  if (meta.path !== '.' && (!meta.path || meta.path.startsWith('/') || /[\\\0\r\n]/.test(meta.path)
-    || meta.path.split('/').some(s => !s || s === '.' || s === '..' || s === '.git' || s.startsWith('-')))) {
-    throw new Error('Invalid repository skill path');
-  }
+  if (!validSkillPath(meta.path)) throw new Error('Invalid repository skill path');
   if (!/^[A-Za-z0-9][A-Za-z0-9_./-]*$/.test(meta.ref) || meta.ref.includes('..')) throw new Error('Invalid repository ref');
   if (!(allowLocal && meta.repoUrl.startsWith('/')) && !/^https:\/\/[^\s]+$/.test(meta.repoUrl)) throw new Error('Unsupported repository URL');
   if (/[\0\r\n]/.test(meta.repoUrl)) throw new Error('Invalid repository URL');
@@ -83,6 +84,48 @@ async function prune(cacheDir: string, key: string, p: Platform) {
     if (!await p.fs.exists(join(dir, READY))) await p.fs.remove(dir);
   }
 }
+async function checkout(p: Platform, stage: string, repoUrl: string, ref: string, paths: string[], batch = false) {
+  const { git } = await p.proc.which(['git']);
+  if (!git) throw new Error('git is required to fetch skills');
+  const signal = batch ? AbortSignal.timeout(60_000) : undefined;
+  const run = async (args: string[], cwd?: string) => {
+    const result = await p.proc.run(git, ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never', ...args],
+      { cwd, signal, env: { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+    if (result.code !== 0) throw new Error(`Git skill fetch failed (${args[0]})`);
+  };
+  const commit = /^[a-f0-9]{40}$/i.test(ref);
+  await run(['clone', '--depth', '1', '--filter=blob:none', '--sparse', '--no-checkout',
+    ...(commit ? [] : ['--branch', ref]), '--', repoUrl, stage]);
+  if (commit) await run(['fetch', '--depth', '1', 'origin', ref], stage);
+  if (paths.includes('.')) await run(['sparse-checkout', 'disable'], stage);
+  else if (batch) {
+    // Anchor literal directory patterns to avoid downloading unrelated parent files.
+    const patterns = paths.map(path => '/' + path.replace(/[?*\[\]]/g, '\\$&') + '/');
+    await run(['sparse-checkout', 'set', '--no-cone', '--', ...patterns], stage);
+  } else await run(['sparse-checkout', 'set', '--cone', '--', paths[0]], stage);
+  await run(['checkout', '--detach', commit ? 'FETCH_HEAD' : 'HEAD'], stage);
+}
+
+// A crawl owns one temporary checkout per pinned repository, outside the app cache.
+export async function withSkillCheckout(p: Platform, items: SkillMeta[],
+  visit: (read: (path: string) => Promise<SkillFile[]>) => Promise<void>, allowLocal = false) {
+  if (!items.length) return;
+  const { repoUrl, ref } = items[0];
+  for (const item of items) {
+    validate(item, allowLocal);
+    if (item.repoUrl !== repoUrl || item.ref !== ref) throw new Error('Mixed skill revisions');
+  }
+  const paths = new Set(items.map(item => item.path));
+  const stage = join(p.dataDir, `checkout-${crypto.randomUUID()}`);
+  try {
+    await checkout(p, stage, repoUrl, ref, [...paths], true);
+    await visit(async path => {
+      if (!paths.has(path)) throw new Error('Unknown skill path');
+      return (await readLocalSkill(await skillDir(stage, path, p), p)).files;
+    });
+  } finally { await p.fs.remove(stage); }
+}
+
 async function fetchUncached(meta: SkillMeta, p: Platform, refresh = false, allowLocal = false): Promise<SkillFile[]> {
   validate(meta, allowLocal);
   const digest = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(JSON.stringify([meta.repoUrl, meta.ref, meta.path])));
@@ -92,25 +135,12 @@ async function fetchUncached(meta: SkillMeta, p: Platform, refresh = false, allo
     const [latest] = await readyGenerations(cacheDir, key, p);
     if (latest) return (await readLocalSkill(await skillDir(join(cacheDir, latest), meta.path, p), p)).files;
   }
-  const { git } = await p.proc.which(['git']);
-  if (!git) throw new Error('git is required to fetch skills');
   await p.fs.mkdirp(cacheDir);
   const random = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
   const stage = join(cacheDir, `${key}-${String(Date.now()).padStart(13, '0')}-${random}`);
   let published = false;
-  const run = async (args: string[], cwd?: string) => {
-    const result = await p.proc.run(git, ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never', ...args],
-      { cwd, env: { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
-    if (result.code !== 0) throw new Error(`Git skill fetch failed (${args[0]})`);
-  };
   try {
-    const commit = /^[a-f0-9]{40}$/i.test(meta.ref);
-    await run(['clone', '--depth', '1', '--filter=blob:none', '--sparse', '--no-checkout',
-      ...(commit ? [] : ['--branch', meta.ref]), '--', meta.repoUrl, stage]);
-    if (commit) await run(['fetch', '--depth', '1', 'origin', meta.ref], stage);
-    if (meta.path === '.') await run(['sparse-checkout', 'disable'], stage);
-    else await run(['sparse-checkout', 'set', '--cone', '--', meta.path], stage);
-    await run(['checkout', '--detach', commit ? 'FETCH_HEAD' : 'HEAD'], stage);
+    await checkout(p, stage, meta.repoUrl, meta.ref, [meta.path]);
     const files = (await readLocalSkill(await skillDir(stage, meta.path, p), p)).files;
     await p.fs.writeText(join(stage, '.git', READY), String(Date.now()));
     await p.fs.rename(join(stage, '.git', READY), join(stage, READY));

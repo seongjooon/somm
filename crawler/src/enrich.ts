@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { fetchSkillFiles, hashFiles, scanSkill, skillText, skillTraits, type Platform, type SkillMeta } from '@somm/core';
+import { hashFiles, scanSkill, skillText, skillTraits, type SkillMeta, type SkillFile } from '@somm/core';
 import type { Candidate } from './types';
 const requireCore = createRequire(import.meta.resolve('@somm/core'));
 const { parse } = requireCore('yaml') as { parse(text: string): unknown };
@@ -22,10 +22,11 @@ export function collapseCopies(items: SkillMeta[]): SkillMeta[] {
   }
   return [...chosen.values()];
 }
-export async function enrich(p: Platform, c: Candidate, options: { repoUrl?: string; allowLocal?: boolean } = {}): Promise<SkillMeta> {
-  const repoUrl = options.repoUrl ?? `https://github.com/${c.owner}/${c.repo}.git`;
-  const meta: SkillMeta = { id: skillId(c), name: c.path.split('/').pop() || c.repo, description: c.description ?? '', source: c.source, repoUrl, ref: c.commit, path: c.path, stars: c.stars, pushedAt: c.pushedAt, snapshots: [], agents: [], ...(c.license ? { license: c.license } : {}) };
-  const files = await fetchSkillFiles(meta, p, { allowLocal: options.allowLocal });
+export function metadata(c: Candidate, repoUrl = `https://github.com/${c.owner}/${c.repo}.git`): SkillMeta {
+  return { id: skillId(c), name: c.path.split('/').pop() || c.repo, description: c.description ?? '', source: c.source, repoUrl, ref: c.commit, path: c.path, stars: c.stars, pushedAt: c.pushedAt, snapshots: [], agents: [], ...(c.license ? { license: c.license } : {}) };
+}
+
+export async function enrich(meta: SkillMeta, files: SkillFile[]): Promise<SkillMeta> {
   const text = skillText(files.find(f => f.path === 'SKILL.md')!.contents) ?? '';
   const match = text.replace(/^\uFEFF/, '').match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   const front = match ? parse(match[1]) : undefined;
@@ -38,6 +39,6 @@ export async function enrich(p: Platform, c: Candidate, options: { repoUrl?: str
   meta.traits = { hasScripts, hasHooks, hasMcp };
   meta.grade = scanSkill(files, { name: meta.name }).grade;
   meta.contentHash = await hashFiles(files);
-  meta.agents = c.source === 'codex-official' ? ['codex'] : c.source === 'claude-official' ? ['claude'] : files.some(f => f.path === 'agents/openai.yaml') ? ['claude', 'codex'] : ['claude'];
+  meta.agents = meta.source === 'codex-official' ? ['codex'] : meta.source === 'claude-official' ? ['claude'] : files.some(f => f.path === 'agents/openai.yaml') ? ['claude', 'codex'] : ['claude'];
   return meta;
 }

@@ -13,6 +13,7 @@ concurrency: crawl-skill-index
 jobs:
   crawl:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,9 +24,39 @@ jobs:
           node-version: 24
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @somm/crawler build
-      - run: node crawler/dist/crawl.js --out out
+      - name: Restore completed skill scans
+        id: scans
+        uses: actions/cache/restore@v4
+        with:
+          path: out/.checkpoint.json
+          key: crawl-${{ hashFiles('crawler/src/**', 'packages/core/src/**', 'pnpm-lock.yaml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            crawl-${{ hashFiles('crawler/src/**', 'packages/core/src/**', 'pnpm-lock.yaml') }}-
+
+      - name: Discover candidates and scan the first half
+        timeout-minutes: 30
+        run: node crawler/dist/crawl.js --out out --phase prepare
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Save intermediate scans
+        if: always() && hashFiles('out/.checkpoint.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: out/.checkpoint.json
+          key: ${{ steps.scans.outputs.cache-primary-key }}-partial
+
+      - name: Finish scanning and validate the catalog
+        id: finish
+        timeout-minutes: 20
+        run: node crawler/dist/crawl.js --out out --phase finish
+
+      - name: Save latest completed scans
+        if: always() && steps.finish.outcome != 'skipped' && hashFiles('out/.checkpoint.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: out/.checkpoint.json
+          key: ${{ steps.scans.outputs.cache-primary-key }}
 
       - name: Publish metadata to somm-index
         shell: bash
