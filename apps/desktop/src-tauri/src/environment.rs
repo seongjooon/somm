@@ -77,6 +77,17 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn clears_inherited_git_config_count_before_running_git() {
+        let env = Environment::default();
+        env.vars.set(HashMap::from([("PATH".into(), "/usr/bin:/bin".into())])).unwrap();
+        let mut cmd = Command::new("/usr/bin/git");
+        cmd.args(["config", "--list"]).env("GIT_CONFIG_COUNT", "1")
+            .env_remove("GIT_CONFIG_KEY_0").env_remove("GIT_CONFIG_VALUE_0");
+        env.apply(&mut cmd);
+        let result = cmd.output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+    #[test]
     fn falls_back_in_order_and_filters_app_environment() {
         let mut flags = Vec::new();
         let env = load_env(
@@ -177,6 +188,7 @@ impl Environment {
             && crate::process::is_allowed(name, path)
     }
     pub fn apply(&self, cmd: &mut Command) {
+        cmd.env_remove("GIT_CONFIG_COUNT");
         for (key, _) in std::env::vars_os() { if sensitive(&key.to_string_lossy()) { cmd.env_remove(key); } }
         for key in KEYS {
             cmd.env_remove(key);
