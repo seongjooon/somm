@@ -4,6 +4,13 @@ _Updated 2026-11-24. Plan: `docs/superpowers/plans/2026-11-06-somm-mvp.md`; spec
 
 Implementation T1–T15 is merged and code-complete. The manual Tauri check passed on 2026-11-09 (#26 branch). Remaining work needs the user: the real-subscription GUI smoke and the release decisions below.
 
+## T18 catalog update — 2026-12-24
+
+- T18 catalog tasks are merged through #50. The public [index](https://seongjooon.github.io/somm-index/index.json) contained 390 skills, including 326 community skills, when checked on 2026-12-24.
+- The [scheduled crawl](https://github.com/seongjooon/somm/actions/runs/51303086985) succeeded on 2026-12-23 and restored the previous run's scan cache. It reported 241 reused skills at the start of scanning.
+- On 2026-12-24, the Tauri GUI ran in a temporary macOS app bundle with an isolated home and data directory. The live catalog displayed community skills. Opening ponytail initially failed because inherited `GIT_CONFIG_COUNT` survived while its key variables were filtered. After fixing the child environment, ponytail loaded and its static scan returned A with no findings. The Test screen accepted a demo project and task, then reported authentication failure because the isolated home had no login. The Install flow copied ponytail to the isolated Claude Code skills directory and the Installed screen showed it enabled. A successful authenticated A/B run remains unverified.
+- CLI remote catalog access was verified against the public index on 2026-12-23. The public catalog is generated data and its contents can change between runs.
+
 ## Merged
 
 - Wave 0: T1 isolation experiments (`docs/experiments/2026-11-06-isolation.md`).
